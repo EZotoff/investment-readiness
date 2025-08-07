@@ -12,17 +12,11 @@ import { Upload, FileText, Brain, TrendingUp, AlertTriangle, CheckCircle, Histor
 import { toast, Toaster } from 'sonner'
 import * as pdfjsLib from 'pdfjs-dist'
 
-// Set up PDF.js worker - try multiple fallback options
-try {
-  // Primary: Use CDN worker for better compatibility
-  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.worker.min.js'
-} catch {
-  // Fallback: Use local worker
-  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.min.js',
-    import.meta.url
-  ).toString()
-}
+// Set up PDF.js worker using the bundled worker
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.js',
+  import.meta.url
+).toString()
 
 interface AnalysisResult {
   id: string
