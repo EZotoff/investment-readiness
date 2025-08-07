@@ -476,7 +476,10 @@ function App() {
   }
 
   const analyzeDocument = async () => {
-    if (!extractedText || !uploadedFile) return
+    if (!extractedText || extractedText.trim().length < 50) {
+      toast.error('Please provide sufficient text content (at least 50 characters)')
+      return
+    }
 
     setIsAnalyzing(true)
     setProgress(0)
@@ -521,7 +524,7 @@ function App() {
 
       const analysis: AnalysisResult = {
         id: Date.now().toString(),
-        fileName: uploadedFile.name,
+        fileName: uploadedFile?.name || 'Manual Text Input',
         timestamp: Date.now(),
         overallScore,
         scores: parsedResult.scores,
