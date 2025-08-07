@@ -12,17 +12,46 @@ import { Upload, FileText, Brain, TrendingUp, AlertTriangle, CheckCircle, Histor
 import { toast, Toaster } from 'sonner'
 import * as pdfjsLib from 'pdfjs-dist'
 
-// Set up PDF.js worker with multiple fallback options
-try {
-  // Try modern worker setup first
-  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.min.js',
-    import.meta.url
-  ).toString()
-} catch (error) {
-  // Fallback to CDN worker
-  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
+// Enhanced PDF.js worker setup with comprehensive fallbacks
+const initializePdfJs = () => {
+  const fallbackWorkers = [
+    // Try bundled worker first
+    () => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/build/pdf.worker.min.js',
+        import.meta.url
+      ).toString()
+    },
+    // Try direct path
+    () => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = '/node_modules/pdfjs-dist/build/pdf.worker.min.js'
+    },
+    // Try CDN with current version
+    () => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.54/build/pdf.worker.min.js'
+    },
+    // Try CDN backup
+    () => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/5.4.54/pdf.worker.min.js'
+    },
+    // Last resort: generic worker
+    () => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'
+    }
+  ]
+
+  for (const setupWorker of fallbackWorkers) {
+    try {
+      setupWorker()
+      console.log('PDF.js worker set to:', pdfjsLib.GlobalWorkerOptions.workerSrc)
+      break
+    } catch (error) {
+      console.warn('Failed worker setup, trying next option:', error)
+    }
+  }
 }
+
+initializePdfJs()
 
 interface AnalysisResult {
   id: string
@@ -112,6 +141,111 @@ function App() {
     
     checkPdfWorker()
   }, [])
+
+  // Alternative PDF extraction using File API and binary parsing
+  const attemptBinaryExtraction = async (file: File): Promise<string> => {
+    console.log('Attempting binary PDF extraction...')
+    
+    try {
+      const arrayBuffer = await file.arrayBuffer()
+      const uint8Array = new Uint8Array(arrayBuffer)
+      
+      // Convert to text string for basic text search
+      let text = ''
+      for (let i = 0; i < uint8Array.length; i++) {
+        text += String.fromCharCode(uint8Array[i])
+      }
+      
+      // Look for text streams in PDF
+      const textRegex = /BT\s*(.*?)\s*ET/g
+      const streamRegex = /stream\s*(.*?)\s*endstream/g
+      const textMatches = []
+      
+      let match
+      while ((match = textRegex.exec(text)) !== null) {
+        textMatches.push(match[1])
+      }
+      
+      while ((match = streamRegex.exec(text)) !== null) {
+        const streamContent = match[1]
+        // Look for readable text in streams
+        const readableText = streamContent.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim()
+        if (readableText.length > 10) {
+          textMatches.push(readableText)
+        }
+      }
+      
+      const extractedText = textMatches.join(' ').replace(/\s+/g, ' ').trim()
+      
+      if (extractedText.length > 50) {
+        return extractedText
+      }
+      
+      throw new Error('No text found in binary extraction')
+    } catch (error) {
+      console.error('Binary extraction failed:', error)
+      throw error
+    }
+  }
+
+  // Simplified PDF.js extraction without worker dependency
+  const attemptSimplePdfExtraction = async (file: File): Promise<string> => {
+    console.log('Attempting simple PDF extraction...')
+    
+    try {
+      const arrayBuffer = await file.arrayBuffer()
+      
+      // Create a loading task with minimal configuration
+      const loadingTask = pdfjsLib.getDocument({
+        data: arrayBuffer,
+        useSystemFonts: false,
+        disableFontFace: true,
+        isEvalSupported: false,
+        disableAutoFetch: true,
+        disableStream: true,
+        disableWebGL: true,
+        verbosity: 0,
+        // Force fallback mode
+        useWorkerFetch: false,
+        isOffscreenCanvasSupported: false
+      })
+      
+      const pdf = await loadingTask.promise
+      let text = ''
+      
+      // Only try first 3 pages to avoid timeouts
+      const maxPages = Math.min(pdf.numPages, 3)
+      
+      for (let i = 1; i <= maxPages; i++) {
+        try {
+          const page = await pdf.getPage(i)
+          const textContent = await page.getTextContent({
+            includeMarkedContent: false,
+            disableCombineTextItems: true
+          })
+          
+          const pageText = textContent.items
+            .map((item: any) => item.str || '')
+            .filter(str => str.trim())
+            .join(' ')
+          
+          if (pageText.trim()) {
+            text += pageText + ' '
+          }
+          
+          page.cleanup()
+        } catch (pageError) {
+          console.warn(`Simple extraction failed on page ${i}:`, pageError)
+        }
+      }
+      
+      pdf.destroy()
+      return text.trim()
+    } catch (error) {
+      console.error('Simple PDF extraction failed:', error)
+      throw error
+    }
+  }
 
   const attemptFallbackExtraction = async (file: File): Promise<string> => {
     // Fallback method: try with basic configuration
@@ -210,182 +344,135 @@ function App() {
     setUploadedFile(file)
     toast.info('Extracting text from PDF...')
     
-    try {
-      console.log('Starting PDF extraction for:', file.name, 'Size:', file.size)
-      
-      // Convert file to ArrayBuffer for PDF.js
-      const arrayBuffer = await file.arrayBuffer()
-      console.log('ArrayBuffer created, size:', arrayBuffer.byteLength)
-      
-      // Create loading task with enhanced configuration
-      const loadingTask = pdfjsLib.getDocument({
-        data: arrayBuffer,
-        useSystemFonts: true,
-        disableFontFace: false,
-        isEvalSupported: false,
-        disableAutoFetch: false,
-        disableStream: false,
-        cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/',
-        verbosity: 1 // Reduce console noise
-      })
-      
-      console.log('Loading task created, waiting for PDF...')
-      
-      // Load the PDF document with timeout
-      const pdf = await Promise.race([
-        loadingTask.promise,
-        new Promise((_, reject) => 
-          setTimeout(() => reject(new Error('PDF loading timeout')), 30000)
-        )
-      ]) as any
-      
-      console.log('PDF loaded successfully. Pages:', pdf.numPages)
-      
-      let extractedText = ''
-      let successfulPages = 0
-      const failedPages: number[] = []
-      
-      // Extract text from each page with individual error handling
-      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-        try {
-          console.log(`Processing page ${pageNum}/${pdf.numPages}`)
+    // Array of extraction methods to try in order
+    const extractionMethods = [
+      {
+        name: 'Standard PDF.js',
+        method: async () => {
+          console.log('Trying standard PDF.js extraction...')
+          const arrayBuffer = await file.arrayBuffer()
           
-          const page = await pdf.getPage(pageNum)
-          const textContent = await page.getTextContent({
-            includeMarkedContent: false,
-            disableCombineTextItems: false,
-            normalizeWhitespace: true
+          const loadingTask = pdfjsLib.getDocument({
+            data: arrayBuffer,
+            useSystemFonts: true,
+            disableFontFace: false,
+            isEvalSupported: false,
+            disableAutoFetch: false,
+            disableStream: false,
+            cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.54/cmaps/',
+            cMapPacked: true,
+            standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.54/standard_fonts/',
+            verbosity: 0
           })
           
-          if (textContent && textContent.items && textContent.items.length > 0) {
-            // Combine all text items from the page with better spacing
+          const pdf = await Promise.race([
+            loadingTask.promise,
+            new Promise((_, reject) => 
+              setTimeout(() => reject(new Error('PDF loading timeout')), 15000)
+            )
+          ]) as any
+          
+          let text = ''
+          const maxPages = Math.min(pdf.numPages, 10) // Limit pages for performance
+          
+          for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+            const page = await pdf.getPage(pageNum)
+            const textContent = await page.getTextContent({
+              includeMarkedContent: false,
+              disableCombineTextItems: false,
+              normalizeWhitespace: true
+            })
+            
             const pageText = textContent.items
               .filter((item: any) => item.str && item.str.trim())
               .map((item: any) => item.str.trim())
               .join(' ')
-              .replace(/\s+/g, ' ') // Normalize whitespace
+              .replace(/\s+/g, ' ')
               .trim()
             
-            if (pageText.length > 0) {
-              extractedText += pageText + '\n\n'
-              successfulPages++
-              console.log(`Page ${pageNum}: extracted ${pageText.length} characters`)
-            } else {
-              console.log(`Page ${pageNum}: no text content found`)
+            if (pageText) {
+              text += pageText + '\n\n'
             }
-          } else {
-            console.log(`Page ${pageNum}: no text items found`)
+            
+            page.cleanup()
           }
           
-          // Clean up page resources
-          page.cleanup()
-        } catch (pageError) {
-          console.warn(`Failed to extract text from page ${pageNum}:`, pageError)
-          failedPages.push(pageNum)
-          // Continue with other pages
+          pdf.destroy()
+          return text.trim()
         }
+      },
+      {
+        name: 'Simple PDF.js',
+        method: () => attemptSimplePdfExtraction(file)
+      },
+      {
+        name: 'Fallback PDF.js',
+        method: () => attemptFallbackExtraction(file)
+      },
+      {
+        name: 'Binary extraction',
+        method: () => attemptBinaryExtraction(file)
       }
-      
-      // Clean up PDF resources
-      pdf.destroy()
-      
-      console.log(`Extraction complete. Total characters: ${extractedText.length}`)
-      console.log(`Successful pages: ${successfulPages}/${pdf.numPages}`)
-      if (failedPages.length > 0) {
-        console.log('Failed pages:', failedPages)
-      }
-      
-      if (extractedText.trim().length === 0) {
-        console.log('Primary extraction failed, trying fallback method...')
+    ]
+
+    let extractedText = ''
+    let successfulMethod = ''
+
+    // Try each extraction method until one succeeds
+    for (const { name, method } of extractionMethods) {
+      try {
+        console.log(`Attempting ${name}...`)
+        const result = await method()
         
-        try {
-          const fallbackText = await attemptFallbackExtraction(file)
-          if (fallbackText.length > 0) {
-            setExtractedText(fallbackText)
-            toast.warning('Successfully extracted text using fallback method. Some formatting may be lost.')
-            return
-          }
-        } catch (fallbackError) {
-          console.error('Fallback extraction failed:', fallbackError)
-        }
-        
-        let detailedError = 'No readable text found in PDF.'
-        if (failedPages.length === pdf.numPages) {
-          detailedError += ' All pages failed to process.'
-        } else if (pdf.numPages === 0) {
-          detailedError += ' PDF appears to have no pages.'
+        if (result && result.trim().length > 100) { // Require minimum content
+          extractedText = result.trim()
+          successfulMethod = name
+          console.log(`${name} succeeded with ${extractedText.length} characters`)
+          break
+        } else if (result && result.trim().length > 20) {
+          // Accept shorter content as last resort
+          extractedText = result.trim()
+          successfulMethod = name + ' (limited content)'
+          console.log(`${name} succeeded with limited content: ${extractedText.length} characters`)
+          break
         } else {
-          detailedError += ' The file might be image-based, scanned, or protected.'
+          console.log(`${name} returned insufficient content`)
         }
-        
-        toast.error(detailedError)
-        setUploadedFile(null)
-        return
+      } catch (error) {
+        console.warn(`${name} failed:`, error)
+        // Continue to next method
       }
+    }
+
+    if (extractedText.length === 0) {
+      let errorMessage = 'Failed to extract text from PDF using all available methods.'
       
-      // Show appropriate success/warning message
-      if (failedPages.length > 0) {
-        toast.warning(`Extracted text from ${successfulPages} of ${pdf.numPages} pages. ${failedPages.length} pages failed.`)
+      if (pdfWorkerStatus === 'error') {
+        errorMessage += ' PDF processing system is not available. Please try:'
+        errorMessage += '\n• Refresh the page and try again'
+        errorMessage += '\n• Check your internet connection'
+        errorMessage += '\n• Try a different PDF file'
       } else {
-        toast.success(`Successfully extracted text from all ${pdf.numPages} pages`)
-      }
-      
-      setExtractedText(extractedText.trim())
-      
-    } catch (error) {
-      console.error('PDF parsing error details:', {
-        error,
-        errorMessage: error instanceof Error ? error.message : 'Unknown error',
-        errorStack: error instanceof Error ? error.stack : undefined,
-        fileName: file.name,
-        fileSize: file.size,
-        fileType: file.type
-      })
-      
-      let errorMessage = 'Failed to extract text from PDF.'
-      
-      // Provide more specific error messages based on error details
-      if (error instanceof Error) {
-        const errMsg = error.message.toLowerCase()
-        
-        if (errMsg.includes('invalid pdf') || errMsg.includes('invalid stream') || errMsg.includes('corrupted')) {
-          errorMessage = 'Invalid PDF file format. The file may be corrupted or not a valid PDF.'
-        } else if (errMsg.includes('password') || errMsg.includes('encrypted')) {
-          errorMessage = 'PDF is password protected or encrypted. Please provide an unprotected file.'
-        } else if (errMsg.includes('timeout')) {
-          errorMessage = 'PDF processing timed out. The file may be too complex or corrupted.'
-        } else if (errMsg.includes('worker') || errMsg.includes('network')) {
-          errorMessage = 'PDF processing service error. Please try again or try a different file.'
-        } else if (errMsg.includes('memory') || errMsg.includes('size')) {
-          errorMessage = 'PDF file is too large or complex to process. Try a smaller file.'
-        } else if (errMsg.includes('setting up fake worker')) {
-          errorMessage = 'PDF processing system is not properly initialized. Please refresh the page.'
-        } else {
-          errorMessage = `PDF processing failed: ${error.message.substring(0, 100)}`
-        }
-      }
-      
-      // Try fallback extraction as last resort
-      if (!extractedText || extractedText.trim().length === 0) {
-        try {
-          console.log('Attempting emergency fallback extraction...')
-          const fallbackText = await attemptFallbackExtraction(file)
-          if (fallbackText.length > 0) {
-            setExtractedText(fallbackText)
-            toast.warning('Text extracted using emergency fallback method. Quality may be reduced.')
-            return
-          }
-        } catch (fallbackError) {
-          console.error('Emergency fallback also failed:', fallbackError)
-        }
+        errorMessage += ' The file might be:'
+        errorMessage += '\n• Image-based (scanned) without OCR text'
+        errorMessage += '\n• Password protected or encrypted'
+        errorMessage += '\n• Corrupted or invalid format'
       }
       
       toast.error(errorMessage)
       setUploadedFile(null)
       setExtractedText('')
+      return
     }
+
+    // Success - show results
+    if (successfulMethod.includes('Binary') || successfulMethod.includes('limited')) {
+      toast.warning(`Text extracted using ${successfulMethod}. Quality may be reduced.`)
+    } else {
+      toast.success(`Successfully extracted text using ${successfulMethod}`)
+    }
+    
+    setExtractedText(extractedText)
   }
 
   const analyzeDocument = async () => {
@@ -500,11 +587,11 @@ function App() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {pdfWorkerStatus === 'error' && (
+                  {pdfWorkerStatus === 'checking' && (
                     <Alert className="mb-4">
                       <AlertTriangle size={16} />
                       <AlertDescription>
-                        PDF processing is currently unavailable. Please refresh the page and try again.
+                        PDF processing is initializing. Please wait a moment before uploading.
                       </AlertDescription>
                     </Alert>
                   )}
@@ -514,7 +601,7 @@ function App() {
                       isDragOver 
                         ? 'border-primary bg-primary/5' 
                         : 'border-border'
-                    } ${pdfWorkerStatus === 'error' ? 'opacity-50 pointer-events-none' : ''}`}
+                    } ${pdfWorkerStatus === 'checking' ? 'opacity-50 pointer-events-none' : ''}`}
                     onDragOver={handleDragOver}
                     onDragLeave={handleDragLeave}
                     onDrop={handleDrop}
@@ -539,10 +626,10 @@ function App() {
                         <p className="text-xs text-yellow-600">⏳ Initializing PDF processor...</p>
                       )}
                       {pdfWorkerStatus === 'ready' && (
-                        <p className="text-xs text-green-600">✓ PDF processor ready</p>
+                        <p className="text-xs text-green-600">✓ PDF processor ready (4 extraction methods available)</p>
                       )}
                       {pdfWorkerStatus === 'error' && (
-                        <p className="text-xs text-red-600">✗ PDF processor unavailable</p>
+                        <p className="text-xs text-orange-600">⚠ Standard processor unavailable, using fallback methods</p>
                       )}
                     </label>
                     
@@ -598,7 +685,7 @@ function App() {
                       
                       <Button 
                         onClick={analyzeDocument}
-                        disabled={isAnalyzing || pdfWorkerStatus !== 'ready'}
+                        disabled={isAnalyzing || pdfWorkerStatus === 'checking'}
                         className="mt-4 w-full"
                         size="lg"
                       >
@@ -618,6 +705,52 @@ function App() {
                   )}
                 </CardContent>
               </Card>
+
+              {/* Text Input Fallback */}
+              {!extractedText && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                      <FileText size={24} />
+                      Alternative: Paste Text Manually
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-sm text-muted-foreground mb-4">
+                      If PDF extraction fails, you can copy and paste the text content of your project brief here:
+                    </p>
+                    <textarea
+                      className="w-full h-40 p-4 border rounded-lg resize-none"
+                      placeholder="Paste your project brief text here..."
+                      value={extractedText}
+                      onChange={(e) => {
+                        setExtractedText(e.target.value)
+                        if (e.target.value.trim()) {
+                          toast.success('Text input received - ready for analysis')
+                        }
+                      }}
+                    />
+                    {extractedText.trim() && (
+                      <div className="mt-4">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-sm font-medium">Text Ready</span>
+                          <Badge variant="secondary" className="text-xs">
+                            {extractedText.length.toLocaleString()} chars
+                          </Badge>
+                        </div>
+                        <Button 
+                          onClick={analyzeDocument}
+                          disabled={isAnalyzing}
+                          className="w-full"
+                          size="lg"
+                        >
+                          {isAnalyzing ? 'Analyzing...' : 'Analyze Text'}
+                        </Button>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
 
               {/* Results Section */}
               {currentAnalysis && (
