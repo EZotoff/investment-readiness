@@ -10,6 +10,10 @@ import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Upload, FileText, Brain, TrendingUp, AlertTriangle, CheckCircle, History } from '@phosphor-icons/react'
 import { toast, Toaster } from 'sonner'
+import * as pdfjsLib from 'pdfjs-dist'
+
+// Set up PDF.js worker
+pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`
 
 interface AnalysisResult {
   id: string
@@ -62,52 +66,42 @@ function App() {
     }
 
     setUploadedFile(file)
+    toast.info('Extracting text from PDF...')
     
-    // Simulate PDF text extraction
     try {
-      // In a real app, you'd use a PDF parsing library
-      // For demo purposes, we'll simulate extraction
-      const reader = new FileReader()
-      reader.onload = () => {
-        // Simulate extracted text
-        const simulatedText = `
-          Company: InnovateTech Solutions
-          
-          Executive Summary:
-          InnovateTech Solutions is developing an AI-powered platform for small business automation. Our solution addresses the $150B market opportunity in business process automation for SMBs.
-          
-          Market Opportunity:
-          The small business automation market is growing at 15% CAGR. Current solutions are too complex and expensive for SMBs. 67% of small businesses still use manual processes for core operations.
-          
-          Product:
-          Our AI platform automates invoicing, inventory management, and customer communications. We use proprietary NLP to understand business workflows and adapt accordingly.
-          
-          Team:
-          - CEO: Sarah Chen, former VP of Product at Salesforce, 10 years SaaS experience
-          - CTO: Michael Rodriguez, ex-Google AI researcher, PhD in Machine Learning
-          - Head of Sales: Jennifer Park, built sales teams at 3 successful startups
-          
-          Business Model:
-          SaaS subscription: $99/month for basic, $299/month for premium. 40% gross margins expected.
-          
-          Traction:
-          - 50 pilot customers
-          - $25K MRR
-          - 15% month-over-month growth
-          - 85% customer satisfaction score
-          
-          Competition:
-          Direct competitors include QuickBooks and Zapier. Our advantage is vertical-specific AI that learns from business patterns.
-          
-          Funding:
-          Seeking $2M Series A to hire 10 engineers and scale sales operations. 18-month runway planned.
-        `
-        setExtractedText(simulatedText)
-        toast.success('PDF text extracted successfully')
+      // Convert file to ArrayBuffer for PDF.js
+      const arrayBuffer = await file.arrayBuffer()
+      
+      // Load the PDF document
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
+      
+      let extractedText = ''
+      
+      // Extract text from each page
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum)
+        const textContent = await page.getTextContent()
+        
+        // Combine all text items from the page
+        const pageText = textContent.items
+          .map((item: any) => item.str)
+          .join(' ')
+        
+        extractedText += pageText + '\n\n'
       }
-      reader.readAsText(file)
+      
+      if (extractedText.trim().length === 0) {
+        toast.error('No text found in PDF. The file might be image-based or empty.')
+        return
+      }
+      
+      setExtractedText(extractedText.trim())
+      toast.success(`Successfully extracted text from ${pdf.numPages} pages`)
+      
     } catch (error) {
-      toast.error('Failed to extract text from PDF')
+      console.error('PDF parsing error:', error)
+      toast.error('Failed to extract text from PDF. Please ensure the file is a valid PDF with text content.')
+      setUploadedFile(null)
     }
   }
 
@@ -251,8 +245,12 @@ function App() {
                     <div className="mt-6">
                       <h4 className="font-medium mb-2">Extracted Text Preview:</h4>
                       <div className="bg-muted p-4 rounded-lg max-h-40 overflow-y-auto text-sm">
-                        {extractedText.substring(0, 500)}...
+                        {extractedText.substring(0, 500)}
+                        {extractedText.length > 500 && '...'}
                       </div>
+                      <p className="text-xs text-muted-foreground mt-2">
+                        Total characters extracted: {extractedText.length.toLocaleString()}
+                      </p>
                       
                       <Button 
                         onClick={analyzeDocument}
