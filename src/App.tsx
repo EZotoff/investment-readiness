@@ -164,6 +164,8 @@ function App() {
       throw error
     }
   }
+
+  const resetAnalysis = () => {
     setCurrentAnalysis(null)
     setUploadedFile(null)
     setExtractedText('')
