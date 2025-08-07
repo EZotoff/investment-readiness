@@ -12,8 +12,11 @@ import { Upload, FileText, Brain, TrendingUp, AlertTriangle, CheckCircle, Histor
 import { toast, Toaster } from 'sonner'
 import * as pdfjsLib from 'pdfjs-dist'
 
-// Set up PDF.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`
+// Set up PDF.js worker with proper import
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.js',
+  import.meta.url
+).toString()
 
 interface AnalysisResult {
   id: string
