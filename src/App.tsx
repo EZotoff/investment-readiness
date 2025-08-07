@@ -486,37 +486,80 @@ function App() {
 
     try {
       // Simulate analysis progress
-      for (let i = 0; i <= 100; i += 10) {
-        setProgress(i)
-        await new Promise(resolve => setTimeout(resolve, 200))
+      const progressSteps = [10, 25, 40, 60, 80, 100]
+      for (const step of progressSteps) {
+        setProgress(step)
+        await new Promise(resolve => setTimeout(resolve, 300))
       }
 
-      // Create analysis prompt
-      const prompt = spark.llmPrompt`
-        Analyze this startup project brief according to VC evaluation criteria. Rate each category from 1-10 and provide specific insights.
+      // Truncate text if too long (keep first 8000 chars to avoid token limits)
+      const textToAnalyze = extractedText.length > 8000 
+        ? extractedText.substring(0, 8000) + "\n\n[Document truncated for analysis...]"
+        : extractedText
 
-        Document text: ${extractedText}
+      // Create analysis prompt with proper structure
+      const prompt = spark.llmPrompt`You are a VC analyst. Analyze this startup project brief and provide scores and insights.
 
-        Evaluate these 9 categories:
-        1. Market (size, growth, customer pain)
-        2. Product & Technology (solution fit, maturity, defensibility)
-        3. Team (founder fit, commitment)
-        4. Business Model & Traction (monetization, early results)
-        5. Go-To-Market Strategy
-        6. Competition
-        7. Vision & Roadmap
-        8. Funding Ask & Use of Funds
-        9. Red Flags (inverse scoring - higher means fewer red flags)
+Document text:
+${textToAnalyze}
 
-        Return JSON with:
-        - scores: object with numeric scores 1-10 for each category
-        - insights: object with detailed analysis for each category
-        - summary: overall investment thesis (2-3 sentences)
-        - recommendations: array of 3-5 specific actionable recommendations
-      `
+Rate each category from 1-10 based on the document content:
 
+1. Market: Market size, growth potential, and customer pain validation
+2. Product: Solution clarity, technical feasibility, and differentiation  
+3. Team: Founder experience, team composition, and domain expertise
+4. Business: Revenue model, unit economics, and early traction evidence
+5. GTM: Go-to-market strategy and customer acquisition plan
+6. Competition: Competitive landscape analysis and positioning
+7. Vision: Long-term vision and strategic roadmap clarity
+8. Funding: Funding ask reasonableness and use of funds plan
+9. RedFlags: Risk assessment (higher score = fewer red flags)
+
+Respond with valid JSON only:`
+
+      console.log('Sending analysis request...')
       const analysisResult = await spark.llm(prompt, 'gpt-4o', true)
-      const parsedResult = JSON.parse(analysisResult)
+      console.log('Raw LLM response:', analysisResult)
+
+      let parsedResult
+      try {
+        parsedResult = JSON.parse(analysisResult)
+      } catch (parseError) {
+        console.error('JSON parse error:', parseError)
+        console.log('Attempting to extract JSON from response...')
+        
+        // Try to extract JSON from response if it's wrapped in other text
+        const jsonMatch = analysisResult.match(/\{[\s\S]*\}/)
+        if (jsonMatch) {
+          parsedResult = JSON.parse(jsonMatch[0])
+        } else {
+          throw new Error('Invalid JSON response from analysis')
+        }
+      }
+
+      // Validate the response structure
+      if (!parsedResult.scores || !parsedResult.insights) {
+        throw new Error('Invalid response structure - missing required fields')
+      }
+
+      // Ensure all required scores are present
+      const requiredCategories = ['market', 'product', 'team', 'business', 'gtm', 'competition', 'vision', 'funding', 'redFlags']
+      const missingScores = requiredCategories.filter(cat => 
+        typeof parsedResult.scores[cat] !== 'number' || 
+        parsedResult.scores[cat] < 1 || 
+        parsedResult.scores[cat] > 10
+      )
+
+      if (missingScores.length > 0) {
+        console.warn('Missing or invalid scores for:', missingScores)
+        // Fill in missing scores with default value of 5
+        missingScores.forEach(cat => {
+          parsedResult.scores[cat] = 5
+          if (!parsedResult.insights[cat]) {
+            parsedResult.insights[cat] = 'Insufficient information provided in the document to evaluate this category.'
+          }
+        })
+      }
 
       // Calculate overall score
       const scoreValues = Object.values(parsedResult.scores) as number[]
@@ -527,10 +570,32 @@ function App() {
         fileName: uploadedFile?.name || 'Manual Text Input',
         timestamp: Date.now(),
         overallScore,
-        scores: parsedResult.scores,
-        insights: parsedResult.insights,
-        summary: parsedResult.summary,
-        recommendations: parsedResult.recommendations
+        scores: {
+          market: parsedResult.scores.market || 5,
+          product: parsedResult.scores.product || 5,
+          team: parsedResult.scores.team || 5,
+          business: parsedResult.scores.business || 5,
+          gtm: parsedResult.scores.gtm || 5,
+          competition: parsedResult.scores.competition || 5,
+          vision: parsedResult.scores.vision || 5,
+          funding: parsedResult.scores.funding || 5,
+          redFlags: parsedResult.scores.redFlags || 5
+        },
+        insights: {
+          market: parsedResult.insights.market || 'No market analysis provided.',
+          product: parsedResult.insights.product || 'No product analysis provided.',
+          team: parsedResult.insights.team || 'No team analysis provided.',
+          business: parsedResult.insights.business || 'No business model analysis provided.',
+          gtm: parsedResult.insights.gtm || 'No go-to-market analysis provided.',
+          competition: parsedResult.insights.competition || 'No competitive analysis provided.',
+          vision: parsedResult.insights.vision || 'No vision analysis provided.',
+          funding: parsedResult.insights.funding || 'No funding analysis provided.',
+          redFlags: parsedResult.insights.redFlags || 'No risk assessment provided.'
+        },
+        summary: parsedResult.summary || 'Analysis completed based on available document content.',
+        recommendations: Array.isArray(parsedResult.recommendations) ? 
+          parsedResult.recommendations : 
+          ['Consider providing more detailed information in key areas for a more comprehensive analysis.']
       }
 
       setCurrentAnalysis(analysis)
@@ -538,8 +603,8 @@ function App() {
       toast.success('Analysis completed successfully')
 
     } catch (error) {
-      toast.error('Analysis failed. Please try again.')
-      console.error('Analysis error:', error)
+      console.error('Analysis error details:', error)
+      toast.error(`Analysis failed: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`)
     } finally {
       setIsAnalyzing(false)
       setProgress(0)
