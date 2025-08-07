@@ -486,10 +486,10 @@ function App() {
 
     try {
       // Simulate analysis progress
-      const progressSteps = [10, 25, 40, 60, 80, 100]
+      const progressSteps = [10, 25, 40, 60, 80]
       for (const step of progressSteps) {
         setProgress(step)
-        await new Promise(resolve => setTimeout(resolve, 300))
+        await new Promise(resolve => setTimeout(resolve, 200))
       }
 
       // Truncate text if too long (keep first 8000 chars to avoid token limits)
@@ -497,29 +497,65 @@ function App() {
         ? extractedText.substring(0, 8000) + "\n\n[Document truncated for analysis...]"
         : extractedText
 
+      toast.info('Sending to AI analyst...')
+      setProgress(85)
+
       // Create analysis prompt with proper structure
-      const prompt = spark.llmPrompt`You are a VC analyst. Analyze this startup project brief and provide scores and insights.
+      const prompt = spark.llmPrompt`You are an expert VC analyst. Analyze this startup project brief and provide detailed scores and insights based on typical VC evaluation criteria.
 
 Document text:
 ${textToAnalyze}
 
-Rate each category from 1-10 based on the document content:
+Rate each category from 1-10 based on the document content. Be thorough and specific in your analysis:
 
-1. Market: Market size, growth potential, and customer pain validation
-2. Product: Solution clarity, technical feasibility, and differentiation  
-3. Team: Founder experience, team composition, and domain expertise
-4. Business: Revenue model, unit economics, and early traction evidence
-5. GTM: Go-to-market strategy and customer acquisition plan
-6. Competition: Competitive landscape analysis and positioning
-7. Vision: Long-term vision and strategic roadmap clarity
-8. Funding: Funding ask reasonableness and use of funds plan
-9. RedFlags: Risk assessment (higher score = fewer red flags)
+1. Market: Market size, growth potential, customer pain validation, TAM/SAM analysis
+2. Product: Solution clarity, technical feasibility, differentiation, IP/defensibility  
+3. Team: Founder experience, team composition, domain expertise, track record
+4. Business: Revenue model, unit economics, early traction, monetization strategy
+5. GTM: Go-to-market strategy, customer acquisition plan, sales channels
+6. Competition: Competitive landscape analysis, positioning, competitive advantages
+7. Vision: Long-term vision, strategic roadmap clarity, scalability potential
+8. Funding: Funding ask reasonableness, use of funds plan, runway planning
+9. RedFlags: Risk assessment, potential obstacles, warning signs (higher score = fewer red flags)
 
-Respond with valid JSON only:`
+You must respond with ONLY valid JSON in this exact format:
+{
+  "scores": {
+    "market": 7,
+    "product": 8,
+    "team": 6,
+    "business": 7,
+    "gtm": 5,
+    "competition": 6,
+    "vision": 8,
+    "funding": 7,
+    "redFlags": 6
+  },
+  "insights": {
+    "market": "Detailed analysis of market opportunity and size...",
+    "product": "Assessment of product viability and differentiation...",
+    "team": "Evaluation of team capabilities and experience...",
+    "business": "Analysis of business model and traction...",
+    "gtm": "Assessment of go-to-market strategy...",
+    "competition": "Competitive landscape analysis...",
+    "vision": "Evaluation of long-term vision and roadmap...",
+    "funding": "Assessment of funding requirements and use...",
+    "redFlags": "Risk analysis and potential concerns..."
+  },
+  "summary": "Overall assessment summary highlighting key strengths and weaknesses",
+  "recommendations": [
+    "Specific actionable recommendation 1",
+    "Specific actionable recommendation 2",
+    "Specific actionable recommendation 3"
+  ]
+}`
 
       console.log('Sending analysis request...')
       const analysisResult = await spark.llm(prompt, 'gpt-4o', true)
       console.log('Raw LLM response:', analysisResult)
+      
+      setProgress(95)
+      toast.info('Processing analysis results...')
 
       let parsedResult
       try {
@@ -600,11 +636,27 @@ Respond with valid JSON only:`
 
       setCurrentAnalysis(analysis)
       setAnalyses(prev => [analysis, ...prev])
+      setProgress(100)
       toast.success('Analysis completed successfully')
 
     } catch (error) {
       console.error('Analysis error details:', error)
-      toast.error(`Analysis failed: ${error instanceof Error ? error.message : 'Unknown error'}. Please try again.`)
+      
+      let errorMessage = 'Analysis failed. Please try again.'
+      
+      if (error instanceof Error) {
+        if (error.message.includes('JSON')) {
+          errorMessage = 'Failed to parse analysis results. The AI response was malformed.'
+        } else if (error.message.includes('Invalid response structure')) {
+          errorMessage = 'Analysis completed but response format was invalid.'
+        } else if (error.message.includes('network') || error.message.includes('fetch')) {
+          errorMessage = 'Network error. Please check your connection and try again.'
+        } else {
+          errorMessage = `Analysis failed: ${error.message}`
+        }
+      }
+      
+      toast.error(errorMessage)
     } finally {
       setIsAnalyzing(false)
       setProgress(0)
@@ -793,11 +845,25 @@ Respond with valid JSON only:`
                       value={extractedText}
                       onChange={(e) => {
                         setExtractedText(e.target.value)
-                        if (e.target.value.trim()) {
+                        // Don't show success toast on every keystroke, only when substantial content is added
+                        if (e.target.value.trim().length > 100 && extractedText.trim().length <= 100) {
                           toast.success('Text input received - ready for analysis')
                         }
                       }}
                     />
+                    
+                    {/* Character count */}
+                    <div className="mt-2 flex justify-between items-center text-xs text-muted-foreground">
+                      <span>
+                        {extractedText.length > 0 ? `${extractedText.length} characters` : 'No text entered'}
+                      </span>
+                      <span>
+                        {extractedText.trim().length >= 50 ? 
+                          '✓ Ready for analysis' : 
+                          `Need ${50 - extractedText.trim().length} more characters`
+                        }
+                      </span>
+                    </div>
                     {extractedText.trim() && (
                       <div className="mt-4">
                         <div className="flex items-center justify-between mb-2">
@@ -808,12 +874,25 @@ Respond with valid JSON only:`
                         </div>
                         <Button 
                           onClick={analyzeDocument}
-                          disabled={isAnalyzing}
+                          disabled={isAnalyzing || extractedText.trim().length < 50}
                           className="w-full"
                           size="lg"
                         >
-                          {isAnalyzing ? 'Analyzing...' : 'Analyze Text'}
+                          {isAnalyzing ? 'Analyzing...' : 
+                           extractedText.trim().length < 50 ? 
+                           `Need ${50 - extractedText.trim().length} more characters` : 
+                           'Analyze Text'}
                         </Button>
+                        
+                        {isAnalyzing && (
+                          <div className="mt-4 space-y-2">
+                            <div className="flex justify-between text-sm">
+                              <span>Analysis Progress</span>
+                              <span>{progress}%</span>
+                            </div>
+                            <Progress value={progress} className="w-full" />
+                          </div>
+                        )}
                       </div>
                     )}
                   </CardContent>
