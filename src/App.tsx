@@ -12,11 +12,17 @@ import { Upload, FileText, Brain, TrendingUp, AlertTriangle, CheckCircle, Histor
 import { toast, Toaster } from 'sonner'
 import * as pdfjsLib from 'pdfjs-dist'
 
-// Set up PDF.js worker with proper import
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.js',
-  import.meta.url
-).toString()
+// Set up PDF.js worker - try multiple fallback options
+try {
+  // Primary: Use CDN worker for better compatibility
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.worker.min.js'
+} catch {
+  // Fallback: Use local worker
+  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+    'pdfjs-dist/build/pdf.worker.min.js',
+    import.meta.url
+  ).toString()
+}
 
 interface AnalysisResult {
   id: string
@@ -56,6 +62,38 @@ function App() {
   const [progress, setProgress] = useState(0)
   const [uploadedFile, setUploadedFile] = useState<File | null>(null)
   const [extractedText, setExtractedText] = useState<string>('')
+  const [isDragOver, setIsDragOver] = useState(false)
+
+  const resetAnalysis = () => {
+    setCurrentAnalysis(null)
+    setUploadedFile(null)
+    setExtractedText('')
+    setProgress(0)
+  }
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(true)
+  }
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(false)
+  }
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(false)
+    
+    const files = Array.from(e.dataTransfer.files)
+    const pdfFile = files.find(file => file.type === 'application/pdf')
+    
+    if (pdfFile) {
+      handleFileUpload(pdfFile)
+    } else if (files.length > 0) {
+      toast.error('Please drop a PDF file')
+    }
+  }
 
   const handleFileUpload = async (file: File) => {
     if (file.type !== 'application/pdf') {
@@ -75,36 +113,86 @@ function App() {
       // Convert file to ArrayBuffer for PDF.js
       const arrayBuffer = await file.arrayBuffer()
       
+      // Create loading task with better error handling
+      const loadingTask = pdfjsLib.getDocument({
+        data: arrayBuffer,
+        useSystemFonts: true,
+        disableFontFace: false,
+        isEvalSupported: false,
+        disableAutoFetch: false,
+        disableStream: false
+      })
+      
       // Load the PDF document
-      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
+      const pdf = await loadingTask.promise
       
       let extractedText = ''
+      let successfulPages = 0
       
-      // Extract text from each page
+      // Extract text from each page with individual error handling
       for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-        const page = await pdf.getPage(pageNum)
-        const textContent = await page.getTextContent()
-        
-        // Combine all text items from the page
-        const pageText = textContent.items
-          .map((item: any) => item.str)
-          .join(' ')
-        
-        extractedText += pageText + '\n\n'
+        try {
+          const page = await pdf.getPage(pageNum)
+          const textContent = await page.getTextContent({
+            includeMarkedContent: false,
+            disableCombineTextItems: false
+          })
+          
+          // Combine all text items from the page with better spacing
+          const pageText = textContent.items
+            .filter((item: any) => item.str && item.str.trim())
+            .map((item: any) => item.str)
+            .join(' ')
+            .replace(/\s+/g, ' ') // Normalize whitespace
+          
+          if (pageText.trim()) {
+            extractedText += pageText + '\n\n'
+            successfulPages++
+          }
+          
+          // Clean up page resources
+          page.cleanup()
+        } catch (pageError) {
+          console.warn(`Failed to extract text from page ${pageNum}:`, pageError)
+          // Continue with other pages
+        }
       }
       
+      // Clean up PDF resources
+      pdf.destroy()
+      
       if (extractedText.trim().length === 0) {
-        toast.error('No text found in PDF. The file might be image-based or empty.')
+        toast.error('No readable text found in PDF. The file might be image-based, scanned, or protected.')
+        setUploadedFile(null)
         return
       }
       
+      if (successfulPages < pdf.numPages) {
+        toast.warning(`Extracted text from ${successfulPages} of ${pdf.numPages} pages`)
+      } else {
+        toast.success(`Successfully extracted text from ${pdf.numPages} pages`)
+      }
+      
       setExtractedText(extractedText.trim())
-      toast.success(`Successfully extracted text from ${pdf.numPages} pages`)
       
     } catch (error) {
       console.error('PDF parsing error:', error)
-      toast.error('Failed to extract text from PDF. Please ensure the file is a valid PDF with text content.')
+      let errorMessage = 'Failed to extract text from PDF.'
+      
+      // Provide more specific error messages
+      if (error instanceof Error) {
+        if (error.message.includes('Invalid PDF structure')) {
+          errorMessage = 'Invalid PDF file format. Please ensure the file is not corrupted.'
+        } else if (error.message.includes('Password')) {
+          errorMessage = 'PDF is password protected. Please provide an unprotected file.'
+        } else if (error.message.includes('network')) {
+          errorMessage = 'Network error loading PDF worker. Please try again.'
+        }
+      }
+      
+      toast.error(errorMessage)
       setUploadedFile(null)
+      setExtractedText('')
     }
   }
 
@@ -220,7 +308,16 @@ function App() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="border-2 border-dashed border-border rounded-lg p-8 text-center">
+                  <div 
+                    className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
+                      isDragOver 
+                        ? 'border-primary bg-primary/5' 
+                        : 'border-border'
+                    }`}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                  >
                     <input
                       type="file"
                       accept=".pdf"
@@ -229,17 +326,32 @@ function App() {
                       id="file-upload"
                     />
                     <label htmlFor="file-upload" className="cursor-pointer">
-                      <FileText size={48} className="mx-auto mb-4 text-muted-foreground" />
-                      <p className="text-lg font-medium mb-2">Drop your PDF here or click to browse</p>
-                      <p className="text-muted-foreground">Maximum file size: 10MB</p>
+                      <FileText size={48} className={`mx-auto mb-4 transition-colors ${
+                        isDragOver ? 'text-primary' : 'text-muted-foreground'
+                      }`} />
+                      <p className="text-lg font-medium mb-2">
+                        {isDragOver ? 'Drop your PDF here' : 'Drop your PDF here or click to browse'}
+                      </p>
+                      <p className="text-muted-foreground">Maximum file size: 10MB • Supports text-based PDFs</p>
                     </label>
                     
                     {uploadedFile && (
                       <div className="mt-4 p-4 bg-secondary rounded-lg">
-                        <p className="font-medium">{uploadedFile.name}</p>
-                        <p className="text-sm text-muted-foreground">
-                          {Math.round(uploadedFile.size / 1024)} KB
-                        </p>
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="font-medium">{uploadedFile.name}</p>
+                            <p className="text-sm text-muted-foreground">
+                              {Math.round(uploadedFile.size / 1024)} KB
+                            </p>
+                          </div>
+                          <Button 
+                            variant="outline" 
+                            size="sm"
+                            onClick={resetAnalysis}
+                          >
+                            Remove
+                          </Button>
+                        </div>
                       </div>
                     )}
                   </div>
